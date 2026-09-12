@@ -952,6 +952,39 @@ def _is_dir_redirect(path: str) -> bool:
     return is_junction is not None and is_junction(path)
 
 
+def truncate_prompt_description(desc: str, limit: int = SKILL_PROMPT_DESC_LIMIT) -> str:
+    """Render-length cut for index lines; 57 chars + '...' at the default limit."""
+    return desc[: limit - 3] + "..." if len(desc) > limit else desc
+
+
+def _tag_list(value) -> list:
+    """Frontmatter list-or-comma-string -> clean str list."""
+    if isinstance(value, str):
+        items = value.split(",")
+    else:
+        items = list(value or [])
+    return [str(i).strip() for i in items if str(i).strip()]
+
+
+def extract_skill_search_fields(skill_file: Path, frontmatter: Dict[str, Any]) -> Dict[str, Any]:
+    """Searchable text beyond name+description: author-declared triggers/tags and a body
+    stub. Fail-open — a skill with unreadable body still gets name/description search."""
+    empty = {"triggers": [], "tags": [], "related_skills": [], "body_headings": [], "body_head": ""}
+    try:
+        text = skill_file.read_text("utf-8", errors="replace")
+        body = text.split("---", 2)[2] if text.startswith("---") else text
+        headings = [ln.strip().lstrip("#").strip() for ln in body.splitlines() if ln.lstrip().startswith("#")][:40]
+        return {
+            "triggers": _tag_list(frontmatter.get("triggers")),
+            "tags": _tag_list(frontmatter.get("tags")),
+            "related_skills": _tag_list(frontmatter.get("related_skills")),
+            "body_headings": [h for h in headings if h],
+            "body_head": " ".join(body.split())[:500],
+        }
+    except Exception:
+        return empty
+
+
 def _bounded_skill_walk(root: str, budget: int, stopping):
     """Top-down walk with the same in-place pruning as os.walk, but interruptible within a directory."""
     pending = [root]
