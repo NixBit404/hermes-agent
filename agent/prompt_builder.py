@@ -26,8 +26,8 @@ from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,
-    SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, _normalize_skill_description, clip_skill_description, extract_skill_conditions, extract_skill_description,
-    extract_skill_search_fields,
+    SKILL_PROMPT_DESC_LIMIT, SKILL_PROMPT_FULL_DESC_LIMIT, TIER_LOCAL, _normalize_skill_description, clip_skill_description, extract_skill_conditions, extract_skill_description,
+    extract_skill_search_fields, get_skills_search_settings,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list, truncate_prompt_description,
@@ -1536,12 +1536,27 @@ def _select_full_entries(entries: list, usage: dict, budget_chars: int) -> "froz
     return frozenset(keep)
 
 
+def _tier_cut(desc: str, limit: int) -> str:
+    """Tier cut that never eats a baked-in [prefix]; prefixes are render metadata."""
+    if desc.startswith("["):
+        prefix, _, rest = desc.partition("] ")
+        return prefix + "] " + truncate_prompt_description(rest, limit) if rest else truncate_prompt_description(desc, limit)
+    return truncate_prompt_description(desc, limit)
+
+
 def _render_skills_index(
     skills_by_category: dict[str, list[tuple[str, str]]],
     compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
+    full_entries: frozenset[str] | None = None, full_desc_limit: int = SKILL_PROMPT_DESC_LIMIT,
 ) -> str:
     """Render the ## Skills block; "" when there is nothing to list. *unloadable* names (different skills
-    sharing a name AND relative path within one tier — one root or several) get a rename note instead of a row skill_view would refuse."""
+    sharing a name AND relative path within one tier — one root or several) get a rename note instead of a row skill_view would refuse.
+
+    Two-tier mode (``full_entries`` a frozenset): names in ``full_entries`` keep a
+    description cut at ``full_desc_limit`` (240 from the catalog builder); every other
+    name still renders — collapsed onto a per-category ``[names only]`` sub-line.
+    ``full_entries=None`` is the legacy single-tier render (60-char cut).
+    """
     if not skills_by_category:
         return ""
     # Demoted categories collapse to one names-only line. NEVER drop entries — agent-created skills are the
@@ -1573,7 +1588,16 @@ def _render_skills_index(
         if len(rows) > 1:
             index_lines.append(f"  {category}:")
         # Fork: the snapshot stores FULL descriptions, so truncate at render (upstream clips at parse time).
-        index_lines.extend(f"{indent}- {name}: {truncate_prompt_description(desc)}" if desc else f"{indent}- {name}" for name, desc in rows.items())
+        # Two-tier: names in full_entries keep a description cut at full_desc_limit; the rest collapse
+        # onto a per-category [names only] sub-line.
+        full, rest = [], []
+        for name, desc in rows.items():
+            (full if (full_entries is None or name in full_entries) else rest).append((name, desc))
+        limit = SKILL_PROMPT_DESC_LIMIT if full_entries is None else full_desc_limit
+        for name, desc in full:
+            index_lines.append(f"{indent}- {name}: {_tier_cut(desc, limit)}" if desc else f"{indent}- {name}")
+        if full_entries is not None and rest:
+            index_lines.append(f"{indent}[names only]: " + ", ".join(sorted({n for n, _ in rest})))
     from agent.oneshot_footprint import ONESHOT_SKILLS_LOAD_GUIDANCE, is_single_query_session
     if is_single_query_session():
         return (
@@ -1600,6 +1624,10 @@ def _render_skills_index(
         + "\n".join(index_lines) + "\n"
         "</available_skills>\n\n"
         "Only proceed without loading a skill if genuinely none are relevant to the task."
+        + (""
+           if not (full_entries is not None and available_tools and "skill_search" in available_tools)
+           else "\nSkills shown names-only carry no description here — before concluding no skill "
+                "applies, call skill_search('<what you are trying to do>').")
         + hidden_note
     )
 
@@ -1632,6 +1660,10 @@ def _build_skills_system_prompt_inner(
     notices = revoked_skills(
         (d / rel for d, m in [(skills_dir, manifest), *((d, m) for _, d, m in extra_manifests)]
          for rel in m if rel.endswith("SKILL.md")), skills_dir.parent)
+    # Tier inputs are part of the key too: a changed search budget or usage summary
+    # (pin/recency/use_count) must not be served from a stale LRU entry.
+    search_cfg = get_skills_search_settings()
+    usage = _load_usage_summary()
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
@@ -1639,6 +1671,7 @@ def _build_skills_system_prompt_inner(
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
         tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
+        search_cfg["budget_tokens"], _usage_digest(usage),
     )
     # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
     # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
@@ -1739,8 +1772,24 @@ def _build_skills_system_prompt_inner(
         except Exception as e:
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
+    # Two-tier catalog input: deduplicated candidate names (first occurrence wins) —
+    # frontmatter-name collisions render as ONE line, so counting each duplicate would
+    # silently spend full-tier budget on names that never render.
+    visible_names: list[str] = []
+    seen_names: set[str] = set()
+    for e, _ in candidates:
+        name = e.get("frontmatter_name") or e.get("skill_name") or ""
+        if name and name not in seen_names:
+            seen_names.add(name)
+            visible_names.append(name)
+    full_entries = _select_full_entries(
+        [{"frontmatter_name": n} for n in visible_names], usage,
+        budget_chars=search_cfg["budget_tokens"] * 4)
+
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
-    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    result = _render_skills_index(
+        skills_by_category, compact_categories, available_tools, unloadable,
+        full_entries=full_entries, full_desc_limit=SKILL_PROMPT_FULL_DESC_LIMIT)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")
