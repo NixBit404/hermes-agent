@@ -26,10 +26,11 @@ from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,
-    SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
+    SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, _normalize_skill_description, clip_skill_description, extract_skill_conditions, extract_skill_description,
+    extract_skill_search_fields,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
-    skill_matches_platform, skill_matches_platform_list,
+    skill_matches_platform, skill_matches_platform_list, truncate_prompt_description,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
@@ -1145,8 +1146,11 @@ _BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
 # duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
 # matcher reads it; v8 adds ``environments``. Older snapshots are rebuilt.
-# ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
-_SKILLS_SNAPSHOT_VERSION = 8
+# v9 (fork): full descriptions (render truncates) + ``search_fields`` for skill_search, a superset of upstream v8.
+# Keep this number above upstream's, so a snapshot in the other format is never read as ours.
+# ``desc_limit`` records the skills.index_desc_limit in force at build (absent = the 60 default); a limit
+# change rebuilds the snapshot even though fork rows hold full descriptions.
+_SKILLS_SNAPSHOT_VERSION = 9
 
 
 def _skills_prompt_snapshot_path() -> Path:
@@ -1253,6 +1257,7 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
         # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
         "environments": [str(e) for e in frontmatter_list(frontmatter, "environments")],
     }
+    entry["search_fields"] = extract_skill_search_fields(skill_file, frontmatter)
     return entry
 
 
@@ -1304,8 +1309,8 @@ def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] =
             frontmatter, _ = parse_frontmatter(raw)
         # The index checks environments after collecting all tiers, using one verdict per condition.
         if not skill_matches_platform(frontmatter) or not skill_matches_apps(frontmatter):
-            return False, frontmatter, extract_skill_description(frontmatter)
-        return True, frontmatter, extract_skill_description(frontmatter)
+            return False, frontmatter, _normalize_skill_description(frontmatter)
+        return True, frontmatter, _normalize_skill_description(frontmatter)
     except Exception as e:
         logger.warning("Failed to parse skill file %s: %s", skill_file, e)
         return True, {}, ""
@@ -1487,7 +1492,8 @@ def _render_skills_index(
         indent = "  " if len(rows) == 1 else "    "
         if len(rows) > 1:
             index_lines.append(f"  {category}:")
-        index_lines.extend(f"{indent}- {name}: {desc}" if desc else f"{indent}- {name}" for name, desc in rows.items())
+        # Fork: the snapshot stores FULL descriptions, so truncate at render (upstream clips at parse time).
+        index_lines.extend(f"{indent}- {name}: {truncate_prompt_description(desc)}" if desc else f"{indent}- {name}" for name, desc in rows.items())
     from agent.oneshot_footprint import ONESHOT_SKILLS_LOAD_GUIDANCE, is_single_query_session
     if is_single_query_session():
         return (
