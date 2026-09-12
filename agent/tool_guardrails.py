@@ -28,6 +28,7 @@ from session_rules.turns import _is_multimodal_tool_result
 
 IDEMPOTENT_TOOL_NAMES = frozenset({
     "read_file", "search_files", "web_search", "web_extract", "session_search", "skill_view", "skills_list",
+    "skill_search",
     "browser_snapshot", "browser_console", "browser_get_images",
     # Deferred-tool bridge lookups: a deterministic catalog query that always "succeeds", so only
     # the no-progress detector can see a search re-issued for a capability the catalog lacks.
