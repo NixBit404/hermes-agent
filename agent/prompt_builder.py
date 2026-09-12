@@ -5,6 +5,7 @@ with memory and ephemeral prompts.
 """
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -1148,6 +1149,27 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
     if settled and not str(version[-1]).startswith("<"):
         seen[path] = (sig, version[-1])
     return version
+
+
+def _load_usage_summary() -> dict:
+    """Tiering-relevant slice of .usage.json; best-effort — missing/corrupt yields {}."""
+    try:
+        data = json.loads((get_hermes_home() / "skills" / ".usage.json").read_text("utf-8"))
+    except Exception:
+        return {}
+    out = {}
+    if isinstance(data, dict):
+        for name, rec in data.items():
+            if not isinstance(rec, dict):
+                continue
+            out[str(name)] = {"use_count": int(rec.get("use_count") or 0),
+                              "pinned": bool(rec.get("pinned")),
+                              "last_used_at": rec.get("last_used_at") or None}
+    return out
+
+
+def _usage_digest(usage: dict) -> str:
+    return hashlib.sha1(json.dumps(usage, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
