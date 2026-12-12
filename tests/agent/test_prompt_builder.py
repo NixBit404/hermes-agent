@@ -1295,7 +1295,6 @@ class TestTwoTierRenderer:
             (root / ".usage.json").write_text(json.dumps(usage))
         (tmp_path / "config.yaml").write_text(f"skills:\n  search:\n    budget_tokens: {budget}\n")
         from agent import skill_utils
-        skill_utils._raw_config_cache_clear()
         return root        # skills root: where .usage.json is read from
 
     def test_full_tier_240_names_only_rest(self, tmp_path, monkeypatch):
