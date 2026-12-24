@@ -116,3 +116,23 @@ class TestUsagePrior:
         assert math.isclose(out[1]["score"], round(5.0 + 0.5 * math.log(10) + 0.3, 3), rel_tol=1e-9)  # +0.3 recency: used yesterday
         out_x = apply_usage_prior(hits, usage, excluded=frozenset({"b"}))
         assert out_x[1]["score"] == 5.0                                # excluded: prior zeroed, still listed
+
+
+def test_extra_skill_docs_skip_inactive_environments(tmp_path, monkeypatch):
+    """External skills gated to an inactive environment stay out of the search corpus."""
+    from agent import skill_utils
+    from tools.skills_tool import _extra_skill_docs
+
+    local, external = tmp_path / "skills", tmp_path / "external"
+    local.mkdir()
+    for name, gate in (("open-skill", ""), ("gated-skill", "environments: [docker]\n")):
+        d = external / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: d\n{gate}---\nbody\n", encoding="utf-8")
+    monkeypatch.setattr(skill_utils, "get_project_skills_dirs", lambda: [])
+    monkeypatch.setattr(skill_utils, "get_all_skills_dirs", lambda: [local, external])
+
+    monkeypatch.setitem(skill_utils._ENV_DETECT_CACHE, "docker", False)
+    assert {d.name for d in _extra_skill_docs(local, set())} == {"open-skill"}
+    monkeypatch.setitem(skill_utils._ENV_DETECT_CACHE, "docker", True)
+    assert {d.name for d in _extra_skill_docs(local, set())} == {"open-skill", "gated-skill"}

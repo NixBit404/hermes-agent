@@ -1039,6 +1039,7 @@ def _extra_skill_docs(skills_dir: Path, existing_names: set) -> list:
         from agent.prompt_builder import _build_snapshot_entry, _parse_skill_file
         from agent.skill_utils import (
             get_all_skills_dirs, get_project_skills_dirs, iter_project_skill_files, iter_skill_index_files,
+            skill_matches_environment,
         )
         from tools.skill_search_index import build_skill_docs
 
@@ -1047,7 +1048,8 @@ def _extra_skill_docs(skills_dir: Path, existing_names: set) -> list:
             for skill_file in skill_files:
                 try:
                     is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
-                    if not is_compatible:
+                    # _parse_skill_file no longer checks environments (upstream moved that to the index build).
+                    if not is_compatible or not skill_matches_environment(frontmatter):
                         continue
                     entry = _build_snapshot_entry(skill_file, root, frontmatter, desc)
                     name = str(entry.get("frontmatter_name") or entry.get("skill_name") or "").strip()

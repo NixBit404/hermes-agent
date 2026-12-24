@@ -1164,14 +1164,15 @@ class TestSnapshotV3SearchFields:
 
     def test_snapshot_stores_full_description_and_search_fields(self, tmp_path, monkeypatch):
         import json
-        from agent.prompt_builder import build_skills_system_prompt, clear_skills_system_prompt_cache, _skills_prompt_snapshot_path
+        from agent.prompt_builder import (build_skills_system_prompt, clear_skills_system_prompt_cache,
+                                          _skills_prompt_snapshot_path, _SKILLS_SNAPSHOT_VERSION)
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         clear_skills_system_prompt_cache(clear_snapshot=True)
         skills = tmp_path / "skills"; skills.mkdir()
         self._mk_skill(tmp_path, "demo-long", self.LONG_DESC, triggers="  - search the web\n")
         result = build_skills_system_prompt(available_tools={"skill_view"}, available_toolsets={"skills"})
         snap = json.loads(_skills_prompt_snapshot_path().read_text())
-        assert snap["version"] == 5  # upstream v4 (rel) + fork supersetschema (full desc + search_fields)
+        assert snap["version"] == _SKILLS_SNAPSHOT_VERSION  # fork superset schema (full desc + search_fields)
         entry = next(e for e in snap["skills"] if e["frontmatter_name"] == "demo-long")
         assert entry["description"] == self.LONG_DESC.strip()          # full, uncut
         assert entry["search_fields"]["triggers"] == ["search the web"]
@@ -1201,7 +1202,7 @@ class TestSnapshotV3SearchFields:
 class TestLoadValidSkillsSnapshot:
     def test_returns_none_then_snapshot_after_build(self, tmp_path, monkeypatch):
         from agent.prompt_builder import (build_skills_system_prompt, clear_skills_system_prompt_cache,
-                                          load_valid_skills_snapshot, _skills_prompt_snapshot_path)
+                                          load_valid_skills_snapshot, _SKILLS_SNAPSHOT_VERSION)
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         clear_skills_system_prompt_cache(clear_snapshot=True)
         skills = tmp_path / "skills"; skills.mkdir()
@@ -1209,7 +1210,7 @@ class TestLoadValidSkillsSnapshot:
         assert load_valid_skills_snapshot(skills) is None            # no snapshot yet
         build_skills_system_prompt(available_tools={"skill_view"}, available_toolsets={"skills"})
         snap = load_valid_skills_snapshot(skills)
-        assert snap is not None and snap["version"] == 5 and snap["skills"][0]["frontmatter_name"] == "s1"
+        assert snap is not None and snap["version"] == _SKILLS_SNAPSHOT_VERSION and snap["skills"][0]["frontmatter_name"] == "s1"
 
 
 class TestUsageSummary:
